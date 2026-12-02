@@ -1,264 +1,244 @@
-# Inference Service Monitoring
+# Inference Service Observability
 
-A production-oriented observability setup for an ML inference API. It
-brings metrics, dashboards, distributed traces, request-level latency
-analysis, and overload detection into one place.
+A monitoring and observability system for an ML inference API, built
+with **FastAPI, Prometheus, Grafana, OpenTelemetry, and Tempo**.
 
-The goal is simple: when an inference request becomes slow or fails, an
-engineer should be able to identify **what happened, when it started,
-which endpoint was affected, and where time was spent**.
+The system collects service metrics, visualises performance, and traces
+individual requests through the inference pipeline. It is designed to
+help engineers answer three operational questions:
 
-> **Implementation note:** This README describes a reference
-> implementation using a Python/FastAPI inference service, Prometheus,
-> Grafana, OpenTelemetry, and Tempo. Replace the example service names,
-> ports, and commands with the values used in your repository.
+-   Is the service healthy?
+-   Where is request latency coming from?
+-   What changes when the service starts failing or becomes overloaded?
 
-## 1. What this project provides
+------------------------------------------------------------------------
 
--   **Metrics:** Request volume, error rate, latency, in-flight
-    requests, and inference-specific measurements.
--   **Dashboards:** A Grafana overview for service health, traffic,
-    latency, and resource usage.
--   **Distributed tracing:** End-to-end traces for following a request
-    across API, preprocessing, model execution, and downstream
-    dependencies.
--   **Request-level latency analysis:** Per-trace breakdowns to identify
-    whether time is spent in queueing, preprocessing, model execution,
-    or post-processing.
--   **Failure and overload detection:** Signals and alert rules for
-    elevated errors, high latency, saturation, and unhealthy service
-    instances.
-
-## 2. Architecture
+## Architecture
 
 ``` text
-                 ┌─────────────────────────┐
-Client ─────────▶│ Inference API (FastAPI) │
-                 │                         │
-                 │ /predict                │
-                 │ /metrics                │
-                 │ OpenTelemetry SDK       │
-                 └───────────┬─────────────┘
-                             │
-               ┌─────────────┴─────────────┐
-               │                           │
-        Metrics scrape                 Trace export
-               │                           │
-       ┌───────▼────────┐          ┌────────▼────────┐
-       │  Prometheus    │          │ OpenTelemetry   │
-       │                │          │ Collector       │
-       └───────┬────────┘          └────────┬────────┘
-               │                           │
-               │                           ▼
-               │                    ┌───────────────┐
-               │                    │ Tempo         │
-               │                    │ Trace storage │
-               │                    └───────┬───────┘
-               │                            │
-               └─────────────┬──────────────┘
-                             ▼
-                     ┌───────────────┐
-                     │    Grafana    │
-                     │ Dashboards,   │
-                     │ traces, alerts│
-                     └───────────────┘
+                         ┌──────────────────────┐
+Client ─────────────────▶│   FastAPI Inference  │
+                         │        Service       │
+                         │                      │
+                         │  /predict  /metrics  │
+                         │  OpenTelemetry SDK  │
+                         └──────────┬───────────┘
+                                    │
+                     ┌──────────────┴──────────────┐
+                     │                             │
+                Metrics scrape                Trace export
+                     │                             │
+              ┌──────▼──────┐             ┌────────▼────────┐
+              │ Prometheus  │             │ OTel Collector  │
+              └──────┬──────┘             └────────┬────────┘
+                     │                             │
+                     │                      ┌──────▼──────┐
+                     │                      │    Tempo    │
+                     │                      └──────┬──────┘
+                     │                             │
+                     └──────────────┬──────────────┘
+                                    ▼
+                              ┌──────────┐
+                              │ Grafana  │
+                              │          │
+                              │ Metrics  │
+                              │ Traces   │
+                              │ Alerts   │
+                              └──────────┘
 ```
 
-### Request flow
+### Request lifecycle
 
-1.  A client sends a prediction request to the inference API.
-2.  The API records request metrics and creates a trace.
-3.  The request is broken into useful spans, such as preprocessing,
-    model execution, and post-processing.
-4.  Prometheus scrapes the service's `/metrics` endpoint.
-5.  The OpenTelemetry Collector receives and forwards trace data to
+1.  A client sends a prediction request to the FastAPI service.
+2.  The service records request metrics and starts a distributed trace.
+3.  The request is tracked through preprocessing, queue wait, model
+    execution, and post-processing.
+4.  Prometheus collects metrics from the service's `/metrics` endpoint.
+5.  The OpenTelemetry Collector receives trace data and exports it to
     Tempo.
-6.  Grafana displays metrics and traces so an engineer can investigate
-    abnormal behaviour.
+6.  Grafana brings metrics and traces together for investigation.
 
-## 3. Technology choices
+------------------------------------------------------------------------
 
-  Component                 Responsibility
-  ------------------------- -----------------------------------------------
-  FastAPI                   Inference HTTP API
-  Prometheus                Metrics collection and time-series queries
+## Technology Stack
+
+  Technology                Purpose
+  ------------------------- -----------------------------------------
+  Python / FastAPI          Inference API
+  Prometheus                Metrics collection and querying
   Grafana                   Dashboards and alert visualisation
-  OpenTelemetry             Trace instrumentation and context propagation
-  OpenTelemetry Collector   Receives, processes, and exports telemetry
-  Tempo                     Distributed trace storage and retrieval
-  Docker Compose            Local development environment
+  OpenTelemetry             Distributed tracing and instrumentation
+  OpenTelemetry Collector   Telemetry collection and export
+  Grafana Tempo             Trace storage
+  Docker Compose            Local environment
 
-Prometheus and tracing solve different problems. Metrics show **that** a
-service is unhealthy and how widely the issue is affecting users. Traces
-help explain **why** an individual request was slow or failed.
+------------------------------------------------------------------------
 
-## 4. Metrics to collect
+## 1. Metrics Collection
 
-Metric names below are examples. Keep names and labels consistent with
-the actual instrumentation.
+The service exposes a `/metrics` endpoint for Prometheus to scrape.
+
+### Key metrics
 
   ---------------------------------------------------------------------------------
-  Metric                            Type                    What it tells us
+  Metric                            Type                    Description
   --------------------------------- ----------------------- -----------------------
-  `http_requests_total`             Counter                 Total HTTP requests,
-                                                            grouped by route,
-                                                            method, and status
+  `http_requests_total`             Counter                 Total HTTP requests
 
-  `http_request_duration_seconds`   Histogram               Request latency
-                                                            distribution
+  `http_request_duration_seconds`   Histogram               End-to-end request
+                                                            latency
 
   `http_requests_in_flight`         Gauge                   Requests currently
                                                             being processed
 
-  `inference_requests_total`        Counter                 Inference requests by
-                                                            outcome and model
+  `inference_requests_total`        Counter                 Total inference
+                                                            requests
 
-  `inference_duration_seconds`      Histogram               Time spent running
-                                                            model inference
+  `inference_duration_seconds`      Histogram               Model execution time
 
-  `inference_queue_wait_seconds`    Histogram               Time a request waits
-                                                            before execution
+  `inference_queue_wait_seconds`    Histogram               Time spent waiting for
+                                                            inference capacity
 
   `inference_batch_size`            Histogram               Number of inputs
                                                             processed per batch
-
-  `process_cpu_seconds_total`       Counter                 CPU time consumed by
-                                                            the process
-
-  `process_resident_memory_bytes`   Gauge                   Resident memory usage
   ---------------------------------------------------------------------------------
 
-### Label design
+These metrics help distinguish application-level latency from time spent
+inside the model runtime.
 
-Use labels that have a small, bounded set of values, for example:
+### Metric labels
 
--   `method`: `GET`, `POST`
--   `route`: `/predict`, `/health`
--   `status_code`: `200`, `400`, `500`
--   `model`: a controlled model identifier such as `classifier-v1`
--   `outcome`: `success`, `error`, `timeout`
+Use bounded labels such as:
 
-**Do not use** request IDs, user IDs, raw URLs, prompt text, input data,
-or exception messages as Prometheus labels. These create high
-cardinality, increase storage costs, and may expose sensitive
-information. Put request-specific details in traces or structured logs
-instead.
+-   `method`
+-   `route`
+-   `status_code`
+-   `model`
+-   `outcome`
 
-## 5. Grafana dashboards
+Avoid request IDs, user IDs, raw URLs, prompts, and exception messages
+as Prometheus labels. These can create high cardinality and increase
+storage overhead. Request-specific information belongs in traces or
+structured logs.
 
-The dashboard should answer operational questions quickly, rather than
-simply display every available metric.
+------------------------------------------------------------------------
+
+## 2. Grafana Dashboards
+
+The dashboards provide an operational view of the inference service.
 
 ### Service overview
 
--   Request rate (requests per second)
+-   Request throughput (requests per second)
 -   Success and error rate
 -   p50, p95, and p99 request latency
--   Number of in-flight requests
--   CPU and memory usage
--   Healthy and unavailable instances
+-   In-flight requests
+-   CPU and memory utilisation
+-   Service instance health
 
 ### Inference performance
 
--   Inference duration: p50, p95, and p99
+-   Model execution latency
 -   Queue wait time
 -   Preprocessing and post-processing duration
 -   Batch size distribution
 -   Latency by model version
--   Timeout and model execution failure counts
+-   Inference timeout and failure counts
 
-### Suggested investigation sequence
+The objective is to identify performance changes quickly and narrow down
+the affected part of the system.
 
-1.  Check whether request volume changed.
-2.  Compare p95/p99 latency with the normal baseline.
-3.  Check error rate and status-code distribution.
-4.  Inspect in-flight requests, CPU, and memory.
-5.  Open a slow or failed trace and inspect its span timeline.
-6.  Compare the affected model version or deployment with a healthy one.
+------------------------------------------------------------------------
 
-## 6. Distributed tracing
+## 3. Distributed Tracing
 
-A trace represents one request as it moves through the service. Each
-operation is represented by a span.
+Metrics show where a problem exists. Distributed traces help identify
+what happened during an individual request.
 
-Recommended spans:
+A prediction request can be represented as a sequence of spans:
 
 ``` text
 POST /predict
-├── validate_request
-├── preprocess
-├── queue_wait
-├── model_inference
-└── postprocess
+    │
+    ├── validate_request
+    │
+    ├── preprocess
+    │
+    ├── queue_wait
+    │
+    ├── model_inference
+    │
+    └── postprocess
 ```
 
-Each span should record:
+Each span records:
 
--   Operation name and duration
--   Trace and span identifiers
--   Outcome or error status
--   Relevant, non-sensitive attributes (for example, model version and
-    batch size)
+-   Operation name
+-   Start time and duration
+-   Trace and span IDs
+-   Success or error status
+-   Relevant attributes, such as model version
 
-Propagate trace context across service boundaries using W3C Trace
-Context where supported. Record exceptions on the relevant span, but do
-not attach secrets, raw prompts, personal data, or full request
-payloads.
+Trace context should be propagated across service boundaries using W3C
+Trace Context where supported.
 
-## 7. Request-level latency analysis
+Sensitive information such as credentials, raw prompts, and personal
+data should not be attached to spans.
 
-Aggregate metrics identify a latency problem; a trace helps locate the
-expensive operation.
+------------------------------------------------------------------------
 
-For each sampled request, inspect:
+## 4. Request-Level Latency Analysis
 
-  Stage             Measurement
-  ----------------- ----------------------------------------------------
-  API handling      Total server-side request duration
-  Preprocessing     Input validation and transformation time
-  Queue wait        Time waiting for an available worker or model slot
-  Model execution   Time spent in the inference runtime
+A high p95 latency indicates a problem affecting a meaningful portion of
+requests. A trace helps locate the expensive operation.
+
+  Pipeline stage    What to investigate
+  ----------------- --------------------------------------------
+  API handling      Request processing overhead
+  Preprocessing     Input validation and transformation
+  Queue wait        Worker availability and request backlog
+  Model execution   Inference runtime performance
   Post-processing   Output conversion and response preparation
 
-For example, if p95 latency rises while model execution duration remains
-stable, inspect queue wait, worker saturation, and preprocessing before
-changing the model.
+For example:
 
-Keep the distinction between **end-to-end latency** and **model
-execution time** explicit. They are not interchangeable.
+If p95 request latency increases but model execution time remains
+stable, the bottleneck may be queue wait, worker saturation, or
+preprocessing.
 
-## 8. Failure and overload detection
+This distinction is important: **end-to-end request latency is not the
+same as model inference latency.**
 
-Use a combination of symptoms. A single metric rarely explains an
-incident.
+------------------------------------------------------------------------
+
+## 5. Failure and Overload Detection
+
+The monitoring system uses multiple signals to detect abnormal
+behaviour.
 
   -----------------------------------------------------------------------
-  Condition               Signals to watch        First checks
+  Condition               Signals                 Investigation
   ----------------------- ----------------------- -----------------------
-  Increased failures      5xx rate, inference     Recent deploy, model
-                          error count             exceptions, dependency
-                                                  health
+  Increased failures      HTTP 5xx rate,          Application logs and
+                          inference errors        recent deployments
 
-  Slow requests           p95/p99 latency         Trace spans, queue
-                                                  wait, downstream calls
+  High latency            p95 and p99 latency     Trace spans and queue
+                                                  wait
 
-  Overload                In-flight requests,     Worker capacity,
-                          queue wait, CPU/GPU     concurrency, traffic
-                          utilisation             spike
+  Service overload        In-flight requests,     Worker capacity and
+                          queue wait              traffic volume
 
-  Resource exhaustion     Memory growth,          Memory leaks, batch
-                          restarts, OOM events    size, model loading
+  Resource exhaustion     CPU, memory, restarts   Resource limits and
+                                                  memory usage
 
-  Model timeout           Timeout count and       Runtime health, input
-                          inference duration      size, model
-                                                  availability
+  Model timeout           Inference duration and  Model runtime and
+                          timeout count           execution capacity
   -----------------------------------------------------------------------
 
 ### Example Prometheus alert rules
 
-These are starting points, not universal production thresholds. Tune
-them using the service's SLO, traffic profile, and normal operating
-baseline.
+The following rules provide a starting point. Thresholds should be
+adjusted based on the service's traffic profile and latency objectives.
 
 ``` yaml
 groups:
@@ -274,61 +254,74 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Inference API server error rate is above 5%"
+          summary: "Inference API error rate exceeds 5%"
 
       - alert: HighRequestLatency
         expr: |
           histogram_quantile(
             0.95,
-            sum by (le) (rate(http_request_duration_seconds_bucket[5m]))
+            sum by (le) (
+              rate(http_request_duration_seconds_bucket[5m])
+            )
           ) > 1
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "Inference API p95 latency is above 1 second"
+          summary: "Inference API p95 latency exceeds 1 second"
 
       - alert: HighInferenceQueueWait
         expr: |
           histogram_quantile(
             0.95,
-            sum by (le) (rate(inference_queue_wait_seconds_bucket[5m]))
+            sum by (le) (
+              rate(inference_queue_wait_seconds_bucket[5m])
+            )
           ) > 0.5
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "Inference queue wait p95 is above 500 ms"
+          summary: "Inference queue wait p95 exceeds 500 ms"
 ```
 
-The alert expressions assume the example metric names and labels are
-exported by the service. Validate each expression in Prometheus before
-enabling alert notifications. Add a `job` or service label to the
-selectors if Prometheus scrapes multiple services.
+These expressions assume the corresponding metrics are exported by the
+application. Validate them in Prometheus before enabling notifications.
 
-## 9. Run locally
+------------------------------------------------------------------------
 
-The following is the expected local workflow. It assumes the repository
-contains a Docker Compose file and the service exposes `/metrics`.
+## 6. Running Locally
+
+### Prerequisites
+
+-   Python 3.11+
+-   Docker
+-   Docker Compose
+
+### Start the monitoring stack
 
 ``` bash
-# Clone the repository
 git clone <repository-url>
-cd <repository-directory>
+cd <repository-name>
 
-# Start the monitoring stack
 docker compose up -d
+```
 
-# Check running containers
+Check the running containers:
+
+``` bash
 docker compose ps
+```
 
-# Follow service logs
+View application logs:
+
+``` bash
 docker compose logs -f inference-api
 ```
 
-Open these endpoints:
+### Local endpoints
 
-  Service             Local URL
+  Service             URL
   ------------------- ----------------------------
   Inference API       http://localhost:8000
   API documentation   http://localhost:8000/docs
@@ -336,53 +329,55 @@ Open these endpoints:
   Grafana             http://localhost:3000
   Tempo               http://localhost:3200
 
-The URLs and service names are defaults for this reference setup;
-confirm them against your Compose configuration. Configure Grafana data
-sources for Prometheus and Tempo. Do not expose monitoring endpoints or
-default credentials publicly.
+These are example local endpoints. Confirm the actual ports and service
+names in `docker-compose.yml`.
 
-## 10. Validate the setup
+Configure Prometheus and Tempo as Grafana data sources before using the
+dashboards.
 
-Use this checklist after starting the stack:
+------------------------------------------------------------------------
 
--   [ ] The inference API health endpoint responds successfully.
--   [ ] The `/metrics` endpoint returns Prometheus metrics.
+## 7. Verification
+
+After starting the services, verify the following:
+
+-   [ ] Inference API health endpoint responds successfully.
+-   [ ] `/metrics` exposes application metrics.
 -   [ ] Prometheus reports the inference service target as `UP`.
--   [ ] A test prediction increments the request and inference counters.
--   [ ] Request latency appears in the histogram.
--   [ ] A trace is visible in Tempo and can be opened from Grafana.
--   [ ] The trace contains the expected request and inference spans.
--   [ ] A controlled test error is visible in metrics and traces.
--   [ ] Alert expressions return the expected result for test data.
+-   [ ] Prediction requests increment the request counters.
+-   [ ] Request latency is recorded in the histogram.
+-   [ ] Traces appear in Tempo.
+-   [ ] Grafana can display both metrics and traces.
+-   [ ] A controlled test failure is visible in monitoring data.
+-   [ ] Alert expressions return expected results.
 
-Do not test overload against a shared or public deployment. Use a
-controlled environment and a defined traffic limit.
+Run load tests only in a controlled environment. Do not generate
+overload against a shared or public service.
 
-## 11. Production considerations
+------------------------------------------------------------------------
 
-Before deploying beyond local development:
+## 8. Production Considerations
 
--   **Security:** Restrict Prometheus, Grafana, Tempo, and `/metrics` to
-    trusted networks. Use authentication, TLS, and managed secrets.
--   **Sampling:** Use head or tail sampling appropriate to traffic
-    volume. Consider retaining errors and slow traces at a higher rate.
--   **Retention:** Set explicit metric and trace retention policies
-    based on operational and compliance needs.
--   **Cardinality:** Avoid unbounded metric labels. Review cardinality
-    before adding new dimensions.
--   **SLOs:** Define availability and latency objectives from actual
-    product requirements; align alert thresholds with error budgets.
--   **Capacity:** Monitor collector queues, dropped telemetry, storage
-    growth, and scrape failures.
--   **Resilience:** Ensure telemetry export failures do not block or
-    materially slow inference requests.
--   **Privacy:** Never export credentials, personal data, raw prompts,
-    or sensitive model inputs unless there is an approved and protected
-    use case.
+Before using the system in a production environment:
 
-## 12. Repository structure
+-   **Security:** Restrict access to monitoring endpoints and use
+    authentication and TLS.
+-   **Sampling:** Configure trace sampling according to traffic volume
+    and debugging requirements.
+-   **Retention:** Define retention policies for metrics and traces.
+-   **Cardinality:** Keep Prometheus labels bounded.
+-   **Reliability:** Ensure telemetry export failures do not block
+    inference requests.
+-   **Capacity:** Monitor collector queues, dropped telemetry, and
+    storage growth.
+-   **Privacy:** Do not export sensitive request payloads or
+    credentials.
+-   **Alerting:** Align alert thresholds with defined service-level
+    objectives (SLOs).
 
-A clean layout could look like this:
+------------------------------------------------------------------------
+
+## Repository Structure
 
 ``` text
 .
@@ -390,6 +385,7 @@ A clean layout could look like this:
 │   ├── main.py
 │   ├── inference.py
 │   └── observability.py
+│
 ├── monitoring/
 │   ├── prometheus.yml
 │   ├── alerts.yml
@@ -397,38 +393,44 @@ A clean layout could look like this:
 │   └── grafana/
 │       ├── dashboards/
 │       └── provisioning/
+│
 ├── tests/
 │   ├── test_health.py
 │   └── test_metrics.py
-├── docker-compose.yml
+│
 ├── Dockerfile
+├── docker-compose.yml
 ├── requirements.txt
 └── README.md
 ```
 
-Adapt this structure to the actual files in the repository. Do not
-include configuration files or features that have not been implemented.
+This is a suggested layout. Keep only files and components that are
+present in the implementation.
 
-## 13. Next improvements
+------------------------------------------------------------------------
 
--   Add GPU utilisation and GPU memory metrics if inference runs on
-    accelerators.
--   Track model version and deployment revision in dashboards and
-    traces.
--   Add load tests to establish a baseline for throughput and p95/p99
-    latency.
--   Add SLO-based alerts and an incident runbook.
--   Add trace-to-log correlation using trace IDs in structured logs.
+## Future Improvements
 
-## 14. Project outcome
+-   GPU utilisation and GPU memory monitoring.
+-   Model-version-level performance comparisons.
+-   Load testing for throughput and tail latency.
+-   SLO-based alerting and incident runbooks.
+-   Trace and structured-log correlation.
+-   Autoscaling based on queue depth and resource utilisation.
 
-The monitoring stack gives engineers three complementary views of an
-inference service:
+------------------------------------------------------------------------
 
-1.  **Metrics** show service health and trends over time.
-2.  **Dashboards** make operational signals easy to inspect.
-3.  **Traces** explain the work performed by an individual request.
+## Summary
 
-Together, these signals help detect failures and overload early, isolate
-latency bottlenecks, and make inference-service behaviour easier to
-operate in production.
+This project combines metrics, dashboards, and distributed tracing to
+make an ML inference service easier to monitor and troubleshoot.
+
+-   **Prometheus** tracks service and inference metrics.
+-   **Grafana** visualises performance and operational health.
+-   **OpenTelemetry and Tempo** provide request-level tracing.
+-   **Alert rules** help identify failures, latency spikes, and overload
+    conditions.
+
+The result is a single observability workflow for understanding service
+health, investigating slow requests, and identifying inference
+bottlenecks.
